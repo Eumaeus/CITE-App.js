@@ -1,0 +1,144 @@
+/* Keyboard access and narrow screens; desktop styling remains in application.css. */
+.dropdown:has(:focus-visible) .dropdown-content {
+  display: block;
+}
+
+.dropdown.empty:has(:focus-visible) .dropdown-content {
+  display: none;
+}
+
+.dropdown.dropdown-dismissed > .dropdown-content {
+  display: none;
+}
+
+.dropdown-content {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.app_clickable {
+  cursor: pointer;
+}
+
+@media (max-width: 760px) {
+  html, body {
+    padding: 8px;
+  }
+
+  #app_filePickerSpan {
+    float: none;
+    display: block;
+    margin: 8px 0;
+  }
+
+  #app_filePicker {
+    max-width: 100%;
+  }
+
+  .app_message {
+    float: none;
+    max-width: 100%;
+  }
+
+  .app_tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+  }
+
+  .app_tab label.tab_label {
+    display: block;
+    padding: 6px;
+  }
+
+  .content {
+    top: 84px;
+    padding-left: 8px;
+    padding-right: 8px;
+    box-sizing: border-box;
+  }
+
+  div.app_sidebarDiv,
+  div#image_sidebar.app_sidebarDiv {
+    float: none;
+    width: auto;
+    max-width: none;
+    min-height: 0;
+    padding: 3px 0 10px;
+  }
+
+  div#o2_citedWorksMenu.dropdown,
+  div#ngram_citedWorksMenu.dropdown,
+  div#ngram_previousSearchMenu.dropdown {
+    min-width: 0;
+    width: auto;
+  }
+
+  .dropdown-content {
+    min-width: 0;
+    width: calc(100vw - 60px);
+  }
+
+  #o2_passageContainer,
+  #ngram_container,
+  #ngram_urns_container,
+  p#object_urnInputP,
+  div#image_zoomContainer {
+    max-width: 100%;
+  }
+
+  div#image_zoomContainer {
+    height: 500px;
+  }
+
+  div.o2_versionContainer {
+    float: none;
+    width: auto;
+    margin-right: 0;
+  }
+
+  input[type="text"],
+  input:not([type]),
+  select {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  #o2_urnInput {
+    width: 100%;
+    margin-bottom: 6px;
+  }
+
+  .app_reportingCurrentUrn {
+    height: auto;
+    overflow-wrap: anywhere;
+  }
+
+  div#ngram_urns ol.cols,
+  div#search_urns ol.cols {
+    column-count: 1;
+  }
+
+  div#object_objectContainer {
+    overflow-x: auto;
+  }
+
+  #object_navButtonContainer_top,
+  #object_navButtonContainer_bottom {
+    max-width: 100%;
+  }
+
+  footer {
+    position: static;
+    height: auto;
+  }
+
+  #main-wrapper {
+    padding-bottom: 0;
+    margin-bottom: 0;
+  }
+
+  .push {
+    display: none;
+  }
+}
