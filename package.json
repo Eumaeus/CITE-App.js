@@ -1,0 +1,13 @@
+{
+  "name": "cite-app-js",
+  "version": "1.16.0",
+  "private": true,
+  "type": "module",
+  "description": "A pure JavaScript reproduction of the CITE Application",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "test": "node --test \"test/**/*.test.js\"",
+    "check": "node scripts/check.js"
+  }
+}

@@ -1,0 +1,251 @@
+// Portions derived from CITE-App, © 2017–2019 Neel Smith and Christopher Blackwell.
+// SPDX-License-Identifier: GPL-3.0-only
+import { analyses } from './analysis.js';
+
+const punctuation = /[!"#$%&*+,\-./:;?@^_`|~··‡—]/g;
+
+export function stripPunctuation(text) {
+  return String(text ?? '').replace(punctuation, '');
+}
+
+/** Split on literal spaces, discarding trailing empty tokens as Scala does. */
+function splitSpaces(text) {
+  const parts = String(text ?? '').split(' ');
+  while (parts.length && parts[parts.length - 1] === '') parts.pop();
+  return parts;
+}
+
+export function tokenize(text, { ignorePunctuation = true } = {}) {
+  const source = ignorePunctuation ? stripPunctuation(text) : String(text ?? '');
+  return source.split(/\s+/).filter(Boolean);
+}
+
+/** Common filtering step for every text search and analysis. */
+export function filterNodes(nodes = [], { lib = null, filters = [] } = {}) {
+  const list = nodes || [];
+  if (!filters || filters.length === 0) return list.slice();
+  return list.filter(node => filters.every(filter => filter(node, lib)));
+}
+
+function firstChars(s, n) {
+  return n >= s.length ? s : s.slice(0, n) + '...';
+}
+
+function lastChars(s, n) {
+  return n >= s.length ? s : '...' + s.slice(s.length - n);
+}
+
+/** Return a literal match surrounded by up to `context` characters on each side. */
+export function kwic(text, query, context = 20) {
+  text = String(text ?? '');
+  query = String(query ?? '');
+  if (query === text) return query;
+  if (query === '') return firstChars(text, context);
+  const index = text.indexOf(query);
+  if (index < 0) return firstChars(text, context);
+  const before = text.slice(0, index);
+  const after = text.slice(index + query.length);
+  return `${lastChars(before, context)}**${query}**${firstChars(after, context)}`;
+}
+
+function tokenKwic(text, token, context = 30) {
+  const padded = ` ${token} `;
+  if (text.includes(padded)) return kwic(text, padded, context);
+  let offset = 0;
+  for (const part of text.split(' ')) {
+    if (part === token) {
+      const before = text.slice(0, offset);
+      const after = text.slice(offset + part.length);
+      if (text === token) return text;
+      return `${lastChars(before, context)}**${token}**${firstChars(after, context)}`;
+    }
+    offset += part.length + 1;
+  }
+  return kwic(text, token, context);
+}
+
+export function parseTokenQuery(query) {
+  if (Array.isArray(query)) return query.map(String).filter(t => t !== '');
+  return String(query ?? '').split(/\s+/).filter(Boolean);
+}
+
+export function searchString(nodes, query, { lib = null, filters = [], context = 30 } = {}) {
+  query = String(query ?? '');
+  const items = [];
+  for (const node of filterNodes(nodes, { lib, filters })) {
+    const text = String(node.content ?? '');
+    if (text.includes(query)) items.push({ urn: node.urn, context: kwic(text, query, context) });
+  }
+  return { kind: 'passages', items };
+}
+
+/**
+ * Check whether all tokens occur within a span of at most `distance` words.
+ * Follows the alternating start/end trimming used by ohco2.
+ */
+export function tokensWithin(text, tokens, distance = 20) {
+  const words = splitSpaces(text);
+  const wanted = new Set(tokens);
+  const containsAll = (a, b) => {
+    const span = words.slice(a, b).join(' ');
+    return tokens.every(t => span.includes(t));
+  };
+
+  let start = 0;
+  let end = words.length;
+  while (start < end && !wanted.has(words[start])) start++;
+  while (end > start && !wanted.has(words[end - 1])) end--;
+  if (!containsAll(start, end)) return false;
+  if (end - start <= distance) return true;
+
+  start = 0;
+  end = words.length;
+  while (start < end) {
+    start++;
+    while (start < end && !wanted.has(words[start])) start++;
+    if (end - start <= distance) return containsAll(start, end);
+    if (end > start) end--;
+    while (end > start && !wanted.has(words[end - 1])) end--;
+    if (end - start <= distance) return containsAll(start, end);
+  }
+  return false;
+}
+
+export function searchTokens(nodes, query, { lib = null, filters = [], proximity = 20, omitPunctuation = true } = {}) {
+  const tokens = parseTokenQuery(query);
+  const selected = filterNodes(nodes, { lib, filters });
+  if (!tokens.length) throw new Error('No token entered.');
+  if (!Number.isInteger(proximity) || proximity < 0) {
+    throw new Error('Proximity value must be a non-negative integer.');
+  }
+  const items = [];
+  for (const node of selected) {
+    const original = String(node.content ?? '');
+    const text = omitPunctuation ? stripPunctuation(original) : original;
+    if (omitPunctuation && !text.length) continue;
+    const words = new Set(splitSpaces(text));
+    if (!tokens.every(t => words.has(t))) continue;
+    if (tokens.length > 1 && !tokensWithin(text, tokens, proximity)) continue;
+    items.push({ urn: node.urn, context: tokenKwic(text, tokens[0], 30) });
+  }
+  return { kind: 'passages', items };
+}
+
+export function nodeNgrams(text, n, { ignorePunctuation = true } = {}) {
+  if (!Number.isInteger(n) || n < 1) throw new Error('N-Gram size must be a positive integer.');
+  const words = tokenize(text, { ignorePunctuation });
+  const result = [];
+  for (let i = 0; i + n <= words.length; i++) {
+    result.push(words.slice(i, i + n).join(' '));
+  }
+  return result;
+}
+
+/** Count n-grams occurring more than `threshold` times. */
+export function ngramHistogram(nodes, {
+  n = 1, threshold = 3, filterString = '', ignorePunctuation = true,
+  lib = null, filters = []
+} = {}) {
+  if (!Number.isInteger(n) || n < 1) throw new Error('N-Gram size must be a positive integer.');
+  if (!Number.isInteger(threshold)) throw new Error('Minimum Occurrances value must be an integer.');
+  filterString = String(filterString ?? '');
+  const counts = new Map();
+  for (const node of filterNodes(nodes, { lib, filters })) {
+    const text = String(node.content ?? '');
+    if (filterString && !text.includes(filterString)) continue;
+    for (const gram of nodeNgrams(text, n, { ignorePunctuation })) {
+      if (filterString && !gram.includes(filterString)) continue;
+      let entry = counts.get(gram);
+      if (!entry) {
+        entry = { label: gram, count: 0, urns: [] };
+        counts.set(gram, entry);
+      }
+      entry.count++;
+      if (entry.urns[entry.urns.length - 1] !== node.urn) entry.urns.push(node.urn);
+    }
+  }
+  const items = [...counts.values()]
+    .filter(entry => entry.count > threshold)
+    .sort((a, b) => b.count - a.count);
+  return { kind: 'groups', items };
+}
+
+export function findNgram(nodes, gram, { lib = null, filters = [], ignorePunctuation = true } = {}) {
+  gram = String(gram ?? '');
+  const n = gram.split(' ').length;
+  const items = [];
+  for (const node of filterNodes(nodes, { lib, filters })) {
+    const text = String(node.content ?? '');
+    if (nodeNgrams(text, n, { ignorePunctuation }).includes(gram)) {
+      const source = text.includes(gram) || !ignorePunctuation ? text : stripPunctuation(text);
+      items.push({ urn: node.urn, context: kwic(source, gram, 30) });
+    }
+  }
+  return { kind: 'passages', items };
+}
+
+export function isRtl(text) {
+  return /[\u0600-\u06FF\u0591-\u05F4]/.test(String(text ?? '').slice(0, 10));
+}
+
+export const BUILTIN_ANALYSIS_IDS = Object.freeze({
+  string: 'string-search',
+  token: 'token-search',
+  ngrams: 'ngrams'
+});
+
+const builtins = [
+  {
+    id: BUILTIN_ANALYSIS_IDS.string,
+    label: 'String Search',
+    options: [{ name: 'query', label: 'String Search:', type: 'text', default: '' }],
+    run: ({ lib, nodes, options = {}, filters = [] }) =>
+      searchString(nodes, options.query ?? '', { lib, filters, context: options.context ?? 30 })
+  },
+  {
+    id: BUILTIN_ANALYSIS_IDS.token,
+    label: 'Token Search',
+    options: [
+      { name: 'query', label: 'Token Search:', type: 'text', default: '' },
+      { name: 'proximity', label: 'Proximity:', type: 'number', default: 20 }
+    ],
+    run: ({ lib, nodes, options = {}, filters = [] }) =>
+      searchTokens(nodes, options.query ?? '', {
+        lib, filters,
+        proximity: options.proximity ?? 20,
+        omitPunctuation: options.omitPunctuation ?? true
+      })
+  },
+  {
+    id: BUILTIN_ANALYSIS_IDS.ngrams,
+    label: 'N-Gram Tools',
+    options: [
+      {
+        name: 'n', label: 'N-Gram', type: 'select', default: 1,
+        choices: Array.from({ length: 15 }, (_, i) => i + 1)
+      },
+      { name: 'threshold', label: 'Occurs >', type: 'number', default: 3 },
+      { name: 'filterString', label: 'Filter String', type: 'text', default: '' },
+      { name: 'ignorePunctuation', label: 'Ignore Punctuation', type: 'checkbox', default: true }
+    ],
+    run: ({ lib, nodes, options = {}, filters = [] }) =>
+      ngramHistogram(nodes, { ...options, n: Number(options.n ?? 1), lib, filters })
+  }
+];
+
+for (const analysis of builtins) {
+  if (!analyses.analyses.has(analysis.id)) analyses.register(analysis);
+}
+
+/** Run any registered analysis after applying the common passage filters. */
+export async function runAnalysis(id, { lib = null, nodes = [], scope = null, options = {}, filters = [] } = {}) {
+  const analysis = analyses.get(id);
+  const defaults = Object.fromEntries((analysis.options || []).map(o => [o.name, o.default]));
+  return analysis.run({
+    lib,
+    nodes: filterNodes(nodes, { lib, filters }),
+    scope,
+    options: { ...defaults, ...options },
+    filters
+  });
+}
