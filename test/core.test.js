@@ -302,14 +302,20 @@ license#CC0
 `;
   assert.throws(() => parseCex(''), /Invalid CEX/);
   assert.throws(() => parseCex(null), /Invalid CEX/);
-  assert.throws(() => parseCex('#!ctsdata\n'), /missing citelibrary/);
+  assert.equal(parseCex('#!ctsdata\n').nodes.length, 0);
   assert.throws(() => parseCex(meta + '#!ctsdata\nbad#text\n'), /Invalid CEX at line/);
   assert.throws(() => parseCex(meta + `#!ctsdata\n${T}1#a#b\n`), /too many columns/);
   assert.throws(() => parseCex(meta + '#!ctscatalog\nurn#citationScheme\n' + T + '#book\n'), /too few columns/);
   assert.throws(() => parseCex(meta + '#!relations\na#b#c\n'), /Invalid CEX/);
   assert.throws(() => parseCex(fixture.replace('2#urn:cite2:demo:items.v1:a', 'x#urn:cite2:demo:items.v1:a')), /invalid number/);
-  assert.throws(() => parseCex(fixture.replace('#First#text', '#First#other')), /controlled vocabulary/);
-  assert.throws(() => parseCex(fixture.replace(`${C}c#`, `${C}a#`)), /duplicate object/);
+  assert.equal(
+    parseCex(fixture.replace('#First#text', '#First#other')).warnings.some(w => /controlled vocabulary/.test(w)),
+    true
+  );
+  assert.equal(
+    parseCex(fixture.replace(`${C}c#`, `${C}a#`)).warnings.some(w => /duplicate citedata object/.test(w)),
+    true
+  );
 });
 
 test('read the default sample library', () => {
