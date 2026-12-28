@@ -29,13 +29,14 @@ function integer(value) {
 
 /** List speakers by name, adding the play where the scope could include several. */
 function speakerNames(lib, speakers, scope) {
-  const texts = new Set(speakers.map(key => getSpeaker(lib, key)?.text));
-  const single = texts.size === 1 && scope && texts.has(parseCts(scope).text);
-  return speakers.map(key => {
-    const speaker = getSpeaker(lib, key);
-    if (!speaker) return key;
-    return single ? speaker.name : `${speaker.name} (${label(lib, speaker.text)})`;
-  }).join('; ');
+  const byText = new Map();
+  for (const key of speakers) {
+    const { text, name } = getSpeaker(lib, key);
+    byText.set(text, [...(byText.get(text) || []), name]);
+  }
+  const single = byText.size === 1 && scope && byText.has(parseCts(scope).text);
+  return [...byText].map(([text, names]) =>
+    names.join(', ') + (single ? '' : ` in ${label(lib, text)}`)).join('; ');
 }
 
 function describe(lib, query) {
@@ -339,12 +340,16 @@ export function createExploreView(app) {
     const groups = [...byText].map(([text, cast]) => h('div', { role: 'group', 'aria-label': label(lib, text) },
       byText.size > 1 ? h('div', { class: 'ngram_speakerPlay' }, label(lib, text)) : null,
       cast.map(row)));
-    render(speakerHolder,
-      h('div', { id: 'ngram_speakerMenu', class: 'dropdown' },
-        h('span', { id: 'ngram_speakerMenuTitle', tabindex: '0' }, 'Speaker'),
-        h('br'), summary,
-        h('div', { class: 'dropdown-content' }, groups)),
-      active);
+    // The list must stay displayed while keyboard focus moves from the title into it.
+    const menu = h('div', {
+      id: 'ngram_speakerMenu', class: 'dropdown',
+      onfocusin: e => { if (e.target.matches(':focus-visible')) menu.classList.add('ngram_menuOpen'); },
+      onfocusout: e => { if (!menu.contains(e.relatedTarget)) menu.classList.remove('ngram_menuOpen'); }
+    },
+    h('span', { id: 'ngram_speakerMenuTitle', tabindex: '0' }, 'Speaker'),
+    h('br'), summary,
+    h('div', { class: 'dropdown-content' }, groups));
+    render(speakerHolder, menu, active);
     update();
   }
 
@@ -378,8 +383,9 @@ export function createExploreView(app) {
     const once = copies.map(({ text, edition, passages }) => {
       const count = passages === 1 ? '1 passage' : `${passages.toLocaleString('en-US')} passages`;
       return ` Counted once: ${count} loaded both in ${label(app.lib, edition)} and as tokens in ` +
-        `${label(app.lib, text)}. To search the tokens, set the scope to the tokenized text.`;
+        `${label(app.lib, text)}.`;
     });
+    if (once.length) once.push(' To search the tokens, set the scope to a tokenized text.');
     const separately = variants.map(({ text, edition }) =>
       ` Counted separately: ${label(app.lib, text)} and ${label(app.lib, edition)}, because their words differ.`);
     return [...once, ...separately].join('');

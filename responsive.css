@@ -27,6 +27,10 @@ div#ngram_speakerMenu.dropdown {
   margin-top: 1em;
 }
 
+.dropdown.ngram_menuOpen > .dropdown-content {
+  display: block;
+}
+
 span#ngram_speakerMenuTitle {
   font-weight: bold;
 }
@@ -53,8 +57,9 @@ span#ngram_speakerMenuTitle {
 }
 
 p#ngram_activeSpeakers.app_visible {
-  margin: 0.4em 0 0;
-  padding: 5px 12px;
+  width: 100%;
+  margin: 0.4em 0 0 -1px;
+  padding: 5px 13px;
   background-color: #d1e7f8;
 }
 
@@ -111,6 +116,10 @@ p#ngram_activeSpeakers.app_visible {
   div#ngram_previousSearchMenu.dropdown {
     min-width: 0;
     width: auto;
+  }
+
+  p#ngram_activeSpeakers.app_visible {
+    box-sizing: border-box;
   }
 
   .dropdown-content {
