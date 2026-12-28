@@ -6,7 +6,8 @@ import {
 
 const KNOWN_BLOCKS = new Set([
   'cexversion', 'citelibrary', 'ctsdata', 'ctscatalog', 'citedata',
-  'citecollections', 'citeproperties', 'relations', 'datamodels'
+  'citecollections', 'citeproperties', 'relations', 'citerelationset',
+  'datamodels'
 ]);
 
 const PROPERTY_TYPES = new Map([
@@ -95,6 +96,36 @@ function fail(message, line) {
   throw new Error(`Invalid CEX${line ? ` at line ${line}` : ''}: ${message}`);
 }
 
+function warn(lib, message) {
+  if (!lib.warnings.includes(message)) lib.warnings.push(message);
+}
+
+// Prefer '#' unless a content line uses '|' first. Beta Code writes iota
+// subscript as '|', so a later '|' in the text must not change the delimiter.
+function detectDelimiter(blocks) {
+  for (const block of blocks) {
+    for (const line of block.lines) {
+      const hash = line.indexOf('#');
+      const pipe = line.indexOf('|');
+      if (hash === -1 && pipe === -1) continue;
+      if (hash === -1) return '|';
+      if (pipe === -1) return '#';
+      return pipe < hash ? '|' : '#';
+    }
+  }
+  return '#';
+}
+
+function looksLikeUrn(value) {
+  return typeof value === 'string' && (value.startsWith('urn:cts:') || value.startsWith('urn:cite2:'));
+}
+
+function dropTrailingEmpty(cols, width) {
+  const result = cols.slice();
+  while (result.length > width && result[result.length - 1] === '') result.pop();
+  return result;
+}
+
 function propertyName(value) {
   if (!value) return '';
   if (value.startsWith('urn:cite2:')) return parseCite(value).property;
@@ -139,6 +170,8 @@ export function parseCex(source) {
     grouped.get(block.name).push(block);
   }
   const of = name => grouped.get(name) || [];
+  const delimiter = detectDelimiter(blocks);
+  const split = (line, delim = delimiter) => splitCexLine(line, delim);
 
   const versionBlocks = of('cexversion');
   if (versionBlocks.length > 1 || (versionBlocks[0] && versionBlocks[0].lines.length > 1)) {
@@ -158,6 +191,8 @@ export function parseCex(source) {
     objects: new Map(),
     relations: [],
     dataModels: [],
+    warnings: [],
+    delimiter,
     blocks
   };
   lib.version = versionBlocks[0]?.lines[0] || '';
@@ -167,7 +202,7 @@ export function parseCex(source) {
     const result = [];
     for (let i = 0; i < block.lines.length; i++) {
       const line = block.lines[i];
-      const cols = splitCexLine(line);
+      const cols = split(line);
       if (header && !cols[0].startsWith('urn:')) {
         if (i === 0 || cols[0].toLowerCase() === header.toLowerCase()) continue;
       }
@@ -189,7 +224,7 @@ export function parseCex(source) {
   for (const block of of('citelibrary')) {
     const nums = lineNumbers.get(block);
     block.lines.forEach((text, i) => {
-      const cols = splitCexLine(text);
+      const cols = split(text);
       if (cols.length === 2) {
         config.set(cols[0], cols[1]);
       } else if (cols.length === 3) {
@@ -199,13 +234,14 @@ export function parseCex(source) {
       }
     });
   }
-  if (!of('citelibrary').length) fail('missing citelibrary block');
-  for (const key of ['name', 'urn', 'license']) {
-    if (!config.has(key)) fail(`citelibrary block must include ${key}`);
-    lib[key] = config.get(key);
+  if (of('citelibrary').length) {
+    for (const key of ['name', 'urn', 'license']) {
+      if (!config.has(key)) fail(`citelibrary block must include ${key}`);
+      lib[key] = config.get(key);
+    }
+    const libraryUrn = context(0, () => parseCite(lib.urn));
+    if (!libraryUrn.version) fail('library URN must include a version identifier');
   }
-  const libraryUrn = context(0, () => parseCite(lib.urn));
-  if (!libraryUrn.version) fail('library URN must include a version identifier');
 
   for (const block of of('ctscatalog')) {
     for (const { cols, line } of rows(block, 'urn')) {
@@ -244,19 +280,19 @@ export function parseCex(source) {
       context(nums[i], () => {
         let urn, content;
         if (line.indexOf('\\') === -1) {
-          const sep = line.indexOf('#');
+          const sep = line.indexOf(delimiter);
           if (sep === -1) {
             urn = line;
             content = '';
           } else {
-            if (line.indexOf('#', sep + 1) !== -1) {
+            if (line.indexOf(delimiter, sep + 1) !== -1) {
               fail('text data row has too many columns', nums[i]);
             }
             urn = line.slice(0, sep);
             content = line.slice(sep + 1);
           }
         } else {
-          const cols = splitCexLine(line);
+          const cols = split(line);
           if (cols.length > 2) fail('text data row has too many columns', nums[i]);
           urn = cols[0];
           content = cols[1] || '';
@@ -319,19 +355,24 @@ export function parseCex(source) {
         const u = parseCite(cols[0]);
         if (u.object || u.property) fail(`invalid collection URN: ${cols[0]}`, line);
         if (lib.collections.has(u.collectionUrn)) fail(`duplicate collection: ${u.collectionUrn}`, line);
-        for (const ref of [cols[2], cols[3]]) {
-          if (ref) {
+        const propertyRef = (ref, role) => {
+          if (!ref) return '';
+          try {
             const p = parseCite(ref);
             if (!p.property || p.collectionUrn !== u.collectionUrn || p.object) {
-              fail(`property ${ref} does not belong to collection ${u.collectionUrn}`, line);
+              throw new Error('mismatch');
             }
+            return ref;
+          } catch {
+            warn(lib, `Ignored invalid ${role} property ${ref} for collection ${u.collectionUrn}`);
+            return '';
           }
-        }
+        };
         lib.collections.set(u.collectionUrn, {
           urn: u.collectionUrn,
           description: cols[1],
-          labelProperty: cols[2] || `${u.collectionUrn.slice(0, -1)}.label:`,
-          orderingProperty: cols[3] || '',
+          labelProperty: propertyRef(cols[2], 'labelling') || `${u.collectionUrn.slice(0, -1)}.label:`,
+          orderingProperty: propertyRef(cols[3], 'ordering'),
           license: cols[4] || '',
           properties: [],
           objects: []
@@ -355,7 +396,9 @@ export function parseCex(source) {
         }
         const type = PROPERTY_TYPES.get(cols[2].toLowerCase());
         if (!type) fail(`unrecognized property type: ${cols[2]}`, line);
-        const authority = cols[3] ? splitCexLine(cols[3], ',') : [];
+        const authority = cols[3]
+          ? split(cols[3], ',').map(item => item.trim()).filter(Boolean)
+          : [];
         if (authority.length && type !== 'String') {
           fail(`controlled vocabulary is only allowed for String properties: ${cols[0]}`, line);
         }
@@ -375,54 +418,124 @@ export function parseCex(source) {
     if (!of('citeproperties').length) fail('citedata requires a citeproperties block');
   }
 
+  function ensureCollection(collectionUrn, header, line) {
+    let collection = lib.collections.get(collectionUrn);
+    if (collection) return collection;
+    warn(lib, `Created undeclared collection ${collectionUrn} from citedata`);
+    collection = {
+      urn: collectionUrn,
+      description: collectionUrn,
+      labelProperty: `${collectionUrn.slice(0, -1)}.label:`,
+      orderingProperty: '',
+      license: '',
+      properties: header.map(name => ({
+        name,
+        urn: `${collectionUrn.slice(0, -1)}.${name}:`,
+        label: name,
+        type: 'String',
+        authority: []
+      })),
+      objects: []
+    };
+    lib.collections.set(collectionUrn, collection);
+    return collection;
+  }
+
+  function citedataDefinitions(collection, header, urnIndex, line) {
+    return header.map((h, idx) => {
+      if (idx === urnIndex) {
+        return collection.properties.find(p => p.name === 'urn') ||
+          collection.properties.find(p => p.name.toLowerCase() === 'urn') ||
+          collection.properties.find(p => p.name === h) ||
+          collection.properties.find(p => p.name.toLowerCase() === h.toLowerCase()) ||
+          null;
+      }
+      const def = collection.properties.find(p => p.name === h) ||
+        collection.properties.find(p => p.name.toLowerCase() === h.toLowerCase());
+      if (!def) fail(`undefined property '${h}' in collection ${collection.urn}`, line);
+      return def;
+    });
+  }
+
   for (const block of of('citedata')) {
     if (!block.lines.length) continue;
     const nums = lineNumbers.get(block);
-    const header = splitCexLine(block.lines[0]).map(h => h.trim());
-    const urnIndex = header.findIndex(h => h.toLowerCase() === 'urn');
-    if (urnIndex === -1) fail('citedata header is missing the urn column', nums[0]);
+    const header = split(block.lines[0]).map(h => h.trim());
     if (new Set(header.map(h => h.toLowerCase())).size !== header.length) {
       fail('citedata header contains duplicate columns', nums[0]);
     }
 
-    let collection = null;
-    let definitions = null;
+    let urnIndex = header.findIndex(h => h.toLowerCase() === 'urn');
+    if (urnIndex === -1) {
+      const sample = block.lines.slice(1).map(line => dropTrailingEmpty(split(line), header.length));
+      urnIndex = sample[0] ? sample[0].findIndex(value => {
+        if (!looksLikeUrn(value)) return false;
+        try {
+          const parsed = parseCite(value);
+          return Boolean(parsed.object) && !parsed.isRange;
+        } catch {
+          return false;
+        }
+      }) : -1;
+      if (urnIndex === -1) fail('citedata header is missing the urn column', nums[0]);
+      warn(lib, `citedata header has no urn column; using column ${header[urnIndex]}`);
+    }
+
+    const definitionsByCollection = new Map();
+    let skippedColumns = 0;
+    let skippedInvalid = 0;
+    let skippedDuplicate = 0;
     for (let i = 1; i < block.lines.length; i++) {
       const line = nums[i];
       context(line, () => {
-        const cols = splitCexLine(block.lines[i]);
+        const cols = dropTrailingEmpty(split(block.lines[i]), header.length);
         if (cols.length !== header.length) {
-          fail(`citedata row has ${cols.length} columns; expected ${header.length}`, line);
+          skippedColumns += 1;
+          return;
         }
-        const u = parseCite(cols[urnIndex]);
-        if (!u.object || u.isRange) fail(`invalid object URN: ${cols[urnIndex]}`, line);
-        if (!collection) {
-          collection = lib.collections.get(u.collectionUrn);
-          if (!collection) fail(`object refers to unknown collection: ${u.collectionUrn}`, line);
-          definitions = header.map((h, idx) => {
-            if (idx === urnIndex) return collection.properties.find(p => p.name === 'urn') || null;
-            const def = collection.properties.find(p => p.name === h) ||
-              collection.properties.find(p => p.name.toLowerCase() === h.toLowerCase());
-            if (!def) fail(`undefined property '${h}' in collection ${collection.urn}`, nums[0]);
-            return def;
-          });
-        } else if (u.collectionUrn !== collection.urn) {
-          fail(`citedata block contains objects from different collections: ${u.raw}`, line);
+        let u;
+        try {
+          u = parseCite(cols[urnIndex]);
+        } catch {
+          skippedInvalid += 1;
+          return;
         }
-        if (lib.objects.has(u.objectUrn)) fail(`duplicate object: ${u.objectUrn}`, line);
+        if (!u.object || u.isRange) {
+          skippedInvalid += 1;
+          return;
+        }
+        const collection = ensureCollection(u.collectionUrn, header, line);
+        let definitions = definitionsByCollection.get(collection.urn);
+        if (!definitions) {
+          definitions = citedataDefinitions(collection, header, urnIndex, nums[0]);
+          definitionsByCollection.set(collection.urn, definitions);
+        }
+        if (lib.objects.has(u.objectUrn)) {
+          skippedDuplicate += 1;
+          return;
+        }
 
         const values = {};
         for (let j = 0; j < header.length; j++) {
           const def = definitions[j];
-          const key = j === urnIndex ? 'urn' : def.name;
+          const key = j === urnIndex ? 'urn' : (def?.name || header[j]);
           const value = cols[j];
-          if (def && j !== urnIndex) validateValue(value, def, line);
+          if (def && j !== urnIndex) validateValue(lib, value, def, line);
           setValue(values, key, value);
         }
         const object = { urn: u.objectUrn, collection: collection.urn, values };
         collection.objects.push(object);
         lib.objects.set(object.urn, object);
       });
+    }
+    if (skippedColumns) {
+      warn(lib, `Skipped ${skippedColumns} citedata row${skippedColumns === 1 ? '' : 's'} with unexpected column counts`);
+    }
+    if (skippedInvalid) {
+      warn(lib, `Skipped ${skippedInvalid} citedata row${skippedInvalid === 1 ? '' : 's'} with invalid object URNs`);
+    }
+    if (skippedDuplicate) {
+      warn(lib, `Skipped ${skippedDuplicate} duplicate citedata object${skippedDuplicate === 1 ? '' : 's'}`);
     }
   }
 
@@ -461,7 +574,7 @@ export function parseCex(source) {
     const nums = lineNumbers.get(block);
     block.lines.forEach((text, i) => {
       context(nums[i], () => {
-        const cols = splitCexLine(text);
+        const cols = split(text);
         if (i === 0 && cols.length === 3 &&
             ['urn1', 'subject'].includes(cols[0].toLowerCase())) return;
         if (cols.length !== 3) fail(`relation must have 3 columns, found ${cols.length}`, nums[i]);
@@ -472,6 +585,53 @@ export function parseCex(source) {
         if (!seenRelations.has(key)) {
           seenRelations.add(key);
           lib.relations.push({ urn1: cols[0], relation: cols[1], urn2: cols[2] });
+        }
+      });
+    });
+  }
+
+  for (const block of of('citerelationset')) {
+    const nums = lineNumbers.get(block);
+    let setUrn = '';
+    let label = '';
+    let header = null;
+    block.lines.forEach((text, i) => {
+      context(nums[i], () => {
+        const cols = split(text).map(value => value.trim());
+        if (!header) {
+          const key = cols[0]?.toLowerCase();
+          if (cols.length === 2 && key === 'urn') {
+            setUrn = cols[1];
+            return;
+          }
+          if (cols.length === 2 && key === 'label') {
+            label = cols[1];
+            return;
+          }
+          header = cols;
+          return;
+        }
+        const urns = [];
+        for (const value of cols) {
+          if (!value || !looksLikeUrn(value)) continue;
+          urns.push(value);
+        }
+        if (urns.length < 2) return;
+        let verb = setUrn;
+        if (verb) {
+          try { parseCite(verb); } catch {
+            warn(lib, `Relation set URN is not a CITE URN: ${verb}`);
+          }
+        } else {
+          verb = label || 'citerelationset';
+        }
+        for (let k = 1; k < urns.length; k++) {
+          const triple = [urns[0], verb, urns[k]];
+          const key = JSON.stringify(triple);
+          if (!seenRelations.has(key)) {
+            seenRelations.add(key);
+            lib.relations.push({ urn1: triple[0], relation: triple[1], urn2: triple[2] });
+          }
         }
       });
     });
@@ -495,17 +655,29 @@ export function parseCex(source) {
     }
   }
 
+  const ignored = [];
+  for (const block of blocks) {
+    if (!KNOWN_BLOCKS.has(block.name) && !ignored.includes(block.name)) ignored.push(block.name);
+  }
+  for (const name of ignored) {
+    warn(lib, `Ignored unknown CEX block: #!${name}`);
+  }
+
   return lib;
 }
 
-function validateValue(value, def, line) {
+function validateValue(lib, value, def, line) {
   if (value === '') return;
   switch (def.type) {
     case 'CtsUrn':
-      parseCts(value);
+      try { parseCts(value); } catch {
+        warn(lib, `Invalid CTS URN '${value}' for property ${def.name} at line ${line}`);
+      }
       break;
     case 'Cite2Urn':
-      parseCite(value);
+      try { parseCite(value); } catch {
+        warn(lib, `Invalid CITE URN '${value}' for property ${def.name} at line ${line}`);
+      }
       break;
     case 'Number':
       if (!/^[+-]?(?:(?:\d+\.?\d*)|(?:\.\d+))(?:[eE][+-]?\d+)?[fFdD]?$/.test(value.trim()) &&
@@ -520,7 +692,7 @@ function validateValue(value, def, line) {
       break;
     case 'String':
       if (def.authority.length && !def.authority.includes(value)) {
-        fail(`value '${value}' is not in the controlled vocabulary for ${def.name}`, line);
+        warn(lib, `Value '${value}' is not in the controlled vocabulary for ${def.name}`);
       }
       break;
   }
@@ -835,7 +1007,9 @@ export function getObject(lib, urn) {
 export function getRelations(lib, urn, relation = null) {
   const q = parseUrn(urn);
   const matches = value => {
-    const p = parseUrn(value);
+    if (value === urn) return true;
+    let p;
+    try { p = parseUrn(value); } catch { return false; }
     if (p.kind !== q.kind) return false;
     if (q.kind === 'cts') return ctsContains(q, p) || ctsContains(p, q);
     return p.namespace === q.namespace && p.collection === q.collection &&

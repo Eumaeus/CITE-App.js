@@ -172,7 +172,15 @@ function loadContent(content, { local = false } = {}) {
   parts.push(lib.collections.size
     ? `${lib.collections.size} collections. ${lib.objects.size} objects.`
     : 'No Collections.');
-  app.message(parts.join(' '), 0);
+  if (lib.warnings?.length) {
+    const shown = lib.warnings.slice(0, 6);
+    const extra = lib.warnings.length - shown.length;
+    const warningText = extra > 0 ? `${shown.join(' ')} ${extra} more warnings.` : shown.join(' ');
+    app.message(`${parts.join(' ')} ${warningText}`, 2);
+    clearTimeout(app.timers.main);
+  } else {
+    app.message(parts.join(' '), 0);
+  }
 
   const urn = requestedUrn();
   if (urn) {
