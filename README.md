@@ -22,13 +22,20 @@ Serve the application over HTTP, because browsers restrict JavaScript modules an
 
 - **Browse Texts:** retrieve passages, ranges, and subreferences by CTS URN; compare versions; navigate and revisit passages; follow links to documentary images and commentaries.
 - **Explore Texts:** search for strings, search for tokens within a given proximity, and generate n-gram reports with links to matching passages.
+  - **Speakers:** in dramatic texts, choose one or more speakers to limit every search and n-gram report to their lines. Speaker labels and stage directions are not searched.
+  - **Tokenized editions:** searches and n-grams work on the line or section that contains the tokens. Each result links to the line and to the matching tokens.
 - **Collections:** browse and query CITE objects, including documentary edition records, Markdown, and geographic data.
 - **Images:** view local DeepZoom and JPEG images, IIIF images, and remote IIP DeepZoom images, with regions of interest linked to texts.
 - **Relations:** browse and filter relations between texts and objects.
 
 ## Extending analysis
 
-`src/analysis.js` contains a registry for additional analyses and passage annotations. String search, token search, and n-gram analysis are registered in `src/text-analysis.js`. Every text analysis receives the passages selected by the current scope after applying common filters.
+`src/analysis.js` contains a registry for additional analyses and passage annotations. String search, token search, and n-gram analysis are registered in `src/text-analysis.js`. Every text analysis receives the passages selected by the current scope after applying common filters, including the speaker filter:
+
+- `nodes` are the passages as stored in the library.
+- `units` are the passages to read words from. In a tokenized edition, tokens are joined into the lines or sections that contain them, with the original nodes in `nodes` and the URN and position of each token in `tokens`. In dramatic texts, each unit has a `speaker`, and a `segment` that changes with the speaker or where a passage is omitted.
+
+Set `includeParatext: true` on an analysis to receive speaker labels and stage directions.
 
 ```js
 window.CiteApp.analyses.register({
@@ -47,6 +54,14 @@ window.CiteApp.analyses.register({
 ```
 
 Additional registered analyses appear in **Explore Texts**. A passage annotation can be registered with `window.CiteApp.analyses.registerPassageView({ id, label, appliesTo, render })`; see `src/analysis.js` for the interface.
+
+### Dramatic and tokenized texts
+
+A text is treated as drama when it has citations ending in both `.speaker` and `.text`, with or without a further level for tokens. The rule is `isDrama` in `src/speakers.js`. A speaker label applies until the next label.
+
+A text is treated as tokenized when its data shows it, whatever its names: nodes are single words, numbered in sequence below a line or section, and the text is an exemplar, or is cited one level below another edition, or has punctuation marks as nodes. The rule is `examineTokenization` in `src/tokenization.js`, which also reports its evidence. Browse Texts shows tokenized texts as stored.
+
+When a library holds both an edition and its tokenization, a search of the whole corpus uses the edition and reports how many passages it counted once. An exemplar whose words differ from its edition, such as a list of lemmata, is counted separately, and the report says so. To search the tokenization, select it as the scope.
 
 ## Testing
 

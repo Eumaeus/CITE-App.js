@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { markSpeeches, speakerFilters } from './speakers.js';
+import { groupTokens, omitTokenizedCopies } from './tokenization.js';
+
 /**
  * Registry for text analyses.
  *
@@ -8,16 +11,27 @@
  *   label: displayed name,
  *   options: [{ name, label, type: 'text'|'number'|'checkbox'|'select', default, choices }],
  *   appliesTo?: (lib, scope) => boolean,
- *   run: ({ lib, nodes, scope, options, filters }) => result | Promise<result>
+ *   includeParatext?: true to receive speaker labels and stage directions,
+ *   run: ({ lib, nodes, units, scope, options, filters, speakers }) => result | Promise<result>
  * }
  *
  * A result has one of these forms:
- *   { kind: 'passages', items: [{ urn, context }] }
+ *   { kind: 'passages', items: [{ urn, context, tokens?: [urn] }] }
  *   { kind: 'groups', items: [{ label, count, urns: [urn] }] }
  *   { kind: 'table', columns: [string], rows: [[value]], rowUrns?: [urn] }
  *
  * Filters are predicates (node, lib) => boolean. They are applied before an
- * analysis runs, giving every analysis the same subset of passages.
+ * analysis runs, giving every analysis the same subset of passages. In dramatic
+ * texts, speaker labels and stage directions are also removed, and `speakers`
+ * limits the passages to those spoken by the listed speakers.
+ *
+ * `nodes` are the remaining passages as stored. In `units`, the tokens of a
+ * tokenized edition are joined into the lines or sections that contain them, and
+ * passages of drama have a `speaker` and a `segment`. Analyses of words should use
+ * `units`, stay within one unit, and cross units only within a segment.
+ *
+ * Where the passages include both an edition and its tokenization, the
+ * tokenized copy is left out so that nothing is counted twice.
  */
 export class AnalysisRegistry {
   constructor() {
@@ -63,11 +77,27 @@ export class AnalysisRegistry {
     return [...this.analyses.values()].filter(a => !a.appliesTo || a.appliesTo(lib, scope));
   }
 
-  async run(id, { lib, nodes, scope = null, options = {}, filters = [] }) {
+  /**
+   * The passages an analysis receives after the common filters are applied, with
+   * the `copies` and `variants` described in `omitTokenizedCopies`.
+   */
+  select({ lib, nodes, filters = [], speakers = [], includeParatext = false }) {
+    const all = [...speakerFilters(lib, { speakers, includeParatext }), ...filters];
+    const filtered = all.length ? nodes.filter(n => all.every(f => f(n, lib))) : nodes;
+    const { nodes: selected, copies, variants } = omitTokenizedCopies(lib, filtered);
+    return { nodes: selected, units: markSpeeches(lib, groupTokens(lib, selected)), copies, variants };
+  }
+
+  async run(id, { lib, nodes, scope = null, options = {}, filters = [], speakers = [], onSelect }) {
     const analysis = this.get(id);
     const defaults = Object.fromEntries((analysis.options || []).map(o => [o.name, o.default]));
-    const selected = filters.length ? nodes.filter(n => filters.every(f => f(n, lib))) : nodes;
-    return analysis.run({ lib, nodes: selected, scope, options: { ...defaults, ...options }, filters });
+    const selected = this.select({
+      lib, nodes, filters, speakers, includeParatext: analysis.includeParatext
+    });
+    onSelect?.(selected);
+    return analysis.run({
+      lib, nodes: selected.nodes, units: selected.units, scope, options: { ...defaults, ...options }, filters, speakers
+    });
   }
 
   subscribe(fn) {

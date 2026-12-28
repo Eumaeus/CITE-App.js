@@ -1,6 +1,7 @@
 // Portions derived from CITE-App, © 2017–2019 Neel Smith and Christopher Blackwell.
 // SPDX-License-Identifier: GPL-3.0-only
 import { analyses } from './analysis.js';
+import { tokenUrns, wordText } from './tokenization.js';
 
 const punctuation = /[!"#$%&*+,\-./:;?@^_`|~··‡—]/g;
 
@@ -18,6 +19,40 @@ function splitSpaces(text) {
 export function tokenize(text, { ignorePunctuation = true } = {}) {
   const source = ignorePunctuation ? stripPunctuation(text) : String(text ?? '');
   return source.split(/\s+/).filter(Boolean);
+}
+
+/** The words `tokenize` returns, with their positions in the original text. */
+function locateWords(text, { ignorePunctuation = true } = {}) {
+  const words = [];
+  for (const match of text.matchAll(/\S+/g)) {
+    let start = match.index;
+    let end = start + match[0].length;
+    if (ignorePunctuation) {
+      while (start < end && !stripPunctuation(text[start])) start++;
+      while (end > start && !stripPunctuation(text[end - 1])) end--;
+    }
+    if (start < end) {
+      const word = text.slice(start, end);
+      words.push({ word: ignorePunctuation ? stripPunctuation(word) : word, start, end });
+    }
+  }
+  return words;
+}
+
+/** A search result. In a tokenized edition it also cites the matching tokens. */
+function passageItem(node, context, locate) {
+  const item = { urn: node.urn, context };
+  if (node.tokens) item.tokens = tokenUrns(node, locate());
+  return item;
+}
+
+function stringPositions(text, query) {
+  const positions = [];
+  if (!query) return positions;
+  for (let at = text.indexOf(query); at >= 0; at = text.indexOf(query, at + query.length)) {
+    positions.push([at, at + query.length]);
+  }
+  return positions;
 }
 
 /** Common filtering step for every text search and analysis. */
@@ -74,7 +109,9 @@ export function searchString(nodes, query, { lib = null, filters = [], context =
   const items = [];
   for (const node of filterNodes(nodes, { lib, filters })) {
     const text = String(node.content ?? '');
-    if (text.includes(query)) items.push({ urn: node.urn, context: kwic(text, query, context) });
+    if (text.includes(query)) {
+      items.push(passageItem(node, kwic(text, query, context), () => stringPositions(text, query)));
+    }
   }
   return { kind: 'passages', items };
 }
@@ -121,12 +158,15 @@ export function searchTokens(nodes, query, { lib = null, filters = [], proximity
   const items = [];
   for (const node of selected) {
     const original = String(node.content ?? '');
-    const text = omitPunctuation ? stripPunctuation(original) : original;
+    const source = omitPunctuation ? wordText(node) : original;
+    const text = omitPunctuation ? stripPunctuation(source) : source;
     if (omitPunctuation && !text.length) continue;
     const words = new Set(splitSpaces(text));
     if (!tokens.every(t => words.has(t))) continue;
     if (tokens.length > 1 && !tokensWithin(text, tokens, proximity)) continue;
-    items.push({ urn: node.urn, context: tokenKwic(text, tokens[0], 30) });
+    items.push(passageItem(node, tokenKwic(text, tokens[0], 30), () =>
+      locateWords(source, { ignorePunctuation: omitPunctuation })
+        .filter(({ word }) => tokens.includes(word)).map(({ start, end }) => [start, end])));
   }
   return { kind: 'passages', items };
 }
@@ -153,7 +193,7 @@ export function ngramHistogram(nodes, {
   for (const node of filterNodes(nodes, { lib, filters })) {
     const text = String(node.content ?? '');
     if (filterString && !text.includes(filterString)) continue;
-    for (const gram of nodeNgrams(text, n, { ignorePunctuation })) {
+    for (const gram of nodeNgrams(ignorePunctuation ? wordText(node) : text, n, { ignorePunctuation })) {
       if (filterString && !gram.includes(filterString)) continue;
       let entry = counts.get(gram);
       if (!entry) {
@@ -176,9 +216,14 @@ export function findNgram(nodes, gram, { lib = null, filters = [], ignorePunctua
   const items = [];
   for (const node of filterNodes(nodes, { lib, filters })) {
     const text = String(node.content ?? '');
-    if (nodeNgrams(text, n, { ignorePunctuation }).includes(gram)) {
-      const source = text.includes(gram) || !ignorePunctuation ? text : stripPunctuation(text);
-      items.push({ urn: node.urn, context: kwic(source, gram, 30) });
+    const readable = ignorePunctuation ? wordText(node) : text;
+    if (nodeNgrams(readable, n, { ignorePunctuation }).includes(gram)) {
+      const source = text.includes(gram) || !ignorePunctuation ? text : stripPunctuation(readable);
+      items.push(passageItem(node, kwic(source, gram, 30), () => {
+        const found = locateWords(readable, { ignorePunctuation });
+        return found.slice(0, found.length - n + 1).flatMap(({ start }, i) =>
+          found.slice(i, i + n).map(({ word }) => word).join(' ') === gram ? [[start, found[i + n - 1].end]] : []);
+      }));
     }
   }
   return { kind: 'passages', items };
@@ -199,8 +244,8 @@ const builtins = [
     id: BUILTIN_ANALYSIS_IDS.string,
     label: 'String Search',
     options: [{ name: 'query', label: 'String Search:', type: 'text', default: '' }],
-    run: ({ lib, nodes, options = {}, filters = [] }) =>
-      searchString(nodes, options.query ?? '', { lib, filters, context: options.context ?? 30 })
+    run: ({ units, options = {} }) =>
+      searchString(units, options.query ?? '', { context: options.context ?? 30 })
   },
   {
     id: BUILTIN_ANALYSIS_IDS.token,
@@ -209,9 +254,8 @@ const builtins = [
       { name: 'query', label: 'Token Search:', type: 'text', default: '' },
       { name: 'proximity', label: 'Proximity:', type: 'number', default: 20 }
     ],
-    run: ({ lib, nodes, options = {}, filters = [] }) =>
-      searchTokens(nodes, options.query ?? '', {
-        lib, filters,
+    run: ({ units, options = {} }) =>
+      searchTokens(units, options.query ?? '', {
         proximity: options.proximity ?? 20,
         omitPunctuation: options.omitPunctuation ?? true
       })
@@ -228,8 +272,8 @@ const builtins = [
       { name: 'filterString', label: 'Filter String', type: 'text', default: '' },
       { name: 'ignorePunctuation', label: 'Ignore Punctuation', type: 'checkbox', default: true }
     ],
-    run: ({ lib, nodes, options = {}, filters = [] }) =>
-      ngramHistogram(nodes, { ...options, n: Number(options.n ?? 1), lib, filters })
+    run: ({ units, options = {} }) =>
+      ngramHistogram(units, { ...options, n: Number(options.n ?? 1) })
   }
 ];
 
@@ -238,14 +282,6 @@ for (const analysis of builtins) {
 }
 
 /** Run any registered analysis after applying the common passage filters. */
-export async function runAnalysis(id, { lib = null, nodes = [], scope = null, options = {}, filters = [] } = {}) {
-  const analysis = analyses.get(id);
-  const defaults = Object.fromEntries((analysis.options || []).map(o => [o.name, o.default]));
-  return analysis.run({
-    lib,
-    nodes: filterNodes(nodes, { lib, filters }),
-    scope,
-    options: { ...defaults, ...options },
-    filters
-  });
+export async function runAnalysis(id, { lib = null, nodes = [], ...request } = {}) {
+  return analyses.run(id, { lib, nodes, ...request });
 }
