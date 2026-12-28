@@ -1,12 +1,13 @@
 // Portions derived from CITE-App, © 2017–2019 Neel Smith and Christopher Blackwell.
 // SPDX-License-Identifier: GPL-3.0-only
 import { h, render, button, clickable, select, urnLink, paged } from './dom.js';
-import { parseCts, parseUrn, isUrn } from './urn.js';
+import { ctsWorkContains, parseCts, parseUrn, isUrn } from './urn.js';
 import { getPassages, textLabel } from './cex.js';
 import { analyses } from './analysis.js';
 import {
-  BUILTIN_ANALYSIS_IDS as IDS, filterNodes, findNgram, parseTokenQuery, runAnalysis
+  BUILTIN_ANALYSIS_IDS as IDS, findNgram, parseTokenQuery, runAnalysis
 } from './text-analysis.js';
+import { getSpeaker, hasDrama, speakersIn } from './speakers.js';
 
 const PLACEHOLDER = 'urn:cts:ns:group.work.version.exemplar:passage';
 const builtinIds = new Set(Object.values(IDS));
@@ -26,9 +27,22 @@ function integer(value) {
   return Number.isSafeInteger(n) ? n : null;
 }
 
-function describe(query) {
+/** List speakers by name, adding the play where the scope could include several. */
+function speakerNames(lib, speakers, scope) {
+  const texts = new Set(speakers.map(key => getSpeaker(lib, key)?.text));
+  const single = texts.size === 1 && scope && texts.has(parseCts(scope).text);
+  return speakers.map(key => {
+    const speaker = getSpeaker(lib, key);
+    if (!speaker) return key;
+    return single ? speaker.name : `${speaker.name} (${label(lib, speaker.text)})`;
+  }).join('; ');
+}
+
+function describe(lib, query) {
   const o = query.options;
-  const scope = query.scope || 'whole corpus';
+  const speakers = query.speakers?.length
+    ? `; speakers=${speakerNames(lib, query.speakers, query.scope)}` : '';
+  const scope = `${query.scope || 'whole corpus'}${speakers}`;
   switch (query.id) {
     case IDS.ngrams:
       return `NGram Query: n=${o.n}; threshold = ${o.threshold}; ignore-punctuation=${o.ignorePunctuation}; filtered by "${o.filterString}"; scope=${scope}.`;
@@ -58,9 +72,11 @@ export function createExploreView(app) {
   let customSequence = 0;
   let lastNgram = null;
   let filters = [];
+  let speakers = [];
 
   const previousHolder = h('div');
   const scopeHolder = h('div');
+  const speakerHolder = h('div');
   const report = h('p', { id: 'ngram_reportingCurrentUrn', class: 'app_reportingCurrentUrn' });
   const ngramReport = h('p', { id: 'ngram_query' });
   const ngramResults = h('div', { id: 'ngram_ngrams' }, h('p'));
@@ -143,7 +159,7 @@ export function createExploreView(app) {
           proximity: validateInteger(proximity, 3, 'Proximity', 0)
         };
       }
-      const query = { id, options, scope };
+      const query = { id, options, scope, speakers: [...speakers] };
       history.push(query);
       drawHistory();
       return execute(query);
@@ -186,7 +202,7 @@ export function createExploreView(app) {
     button('Search', () => submit(IDS.token), { id: 'tokenSearch_Submit' }));
 
   render(element,
-    h('div', { id: 'ngram_sidebar', class: 'app_sidebarDiv' }, previousHolder, scopeHolder, tools),
+    h('div', { id: 'ngram_sidebar', class: 'app_sidebarDiv' }, previousHolder, scopeHolder, speakerHolder, tools),
     app.messageElement('explore'),
     report,
     ngramContainer,
@@ -198,8 +214,10 @@ export function createExploreView(app) {
     const load = () => {
       app.attempt('explore', () => {
         scope = query.scope;
+        speakers = [...query.speakers];
         if (scope) reported = parseCts(scope).text;
         drawScope();
+        drawSpeakers();
         clearCustomResults();
         drawAdditional();
         if (query.id === IDS.string) {
@@ -224,7 +242,7 @@ export function createExploreView(app) {
           load();
         }
       }
-    }, describe(query));
+    }, describe(app.lib, query));
   }
 
   function drawHistory() {
@@ -243,7 +261,91 @@ export function createExploreView(app) {
     clearResults();
     clearCustomResults();
     drawScope();
+    pruneSpeakers();
+    drawSpeakers();
     drawAdditional();
+  }
+
+  /** A version or exemplar scope selects only itself, as in `getPassages`. */
+  function inScope(text) {
+    const selected = parseCts(scope);
+    return selected.version ? selected.text === text : ctsWorkContains(scope, text);
+  }
+
+  /** Forget speakers whose play is no longer in scope; they could never match. */
+  function pruneSpeakers() {
+    if (!speakers.length || !scope) return;
+    const kept = speakers.filter(key => inScope(getSpeaker(app.lib, key).text));
+    if (kept.length === speakers.length) return;
+    speakers = kept;
+    app.message(kept.length
+      ? 'Speakers outside the new scope were removed from the speaker filter.'
+      : 'Speaker filter cleared: the selected speakers are not in the new scope.', 0, 'explore');
+  }
+
+  function setSpeakers(next) {
+    speakers = next;
+    clearResults();
+    clearCustomResults();
+  }
+
+  function drawSpeakers() {
+    const lib = app.lib;
+    const available = lib && hasDrama(lib)
+      ? speakersIn(lib, analyses.select({ lib, nodes: scopedNodes(scope, lib) }).units) : [];
+    const listed = new Set(available.map(s => s.key));
+    // Keep a selection usable when a narrower scope has no passages by that speaker.
+    for (const key of speakers) {
+      if (!listed.has(key)) available.push({ ...getSpeaker(lib, key), count: 0 });
+    }
+    if (!available.length) {
+      render(speakerHolder);
+      return;
+    }
+    const summary = h('span', { id: 'ngram_currentSpeakers' });
+    const active = h('p', { id: 'ngram_activeSpeakers' });
+    const boxes = [];
+    const update = () => {
+      summary.textContent = speakers.length
+        ? `${speakers.length} selected` : 'All Speakers';
+      render(active, speakers.length ? [
+        h('strong', {}, 'Only: '), speakerNames(lib, speakers, scope), ' ',
+        button('Show All Speakers', () => {
+          setSpeakers([]);
+          for (const box of boxes) box.checked = false;
+          update();
+        }, { id: 'ngram_clearSpeakers' })
+      ] : null);
+      active.className = speakers.length ? 'app_visible' : 'app_hidden';
+      app.resize?.();
+    };
+    const row = speaker => {
+      const box = h('input', {
+        type: 'checkbox', checked: speakers.includes(speaker.key),
+        onchange: () => {
+          setSpeakers(box.checked
+            ? [...speakers, speaker.key] : speakers.filter(key => key !== speaker.key));
+          update();
+        }
+      });
+      boxes.push(box);
+      return h('label', { class: 'ngram_speaker' }, box, ` ${speaker.name} (${speaker.count})`);
+    };
+    const byText = new Map();
+    for (const speaker of available) {
+      if (!byText.has(speaker.text)) byText.set(speaker.text, []);
+      byText.get(speaker.text).push(speaker);
+    }
+    const groups = [...byText].map(([text, cast]) => h('div', { role: 'group', 'aria-label': label(lib, text) },
+      byText.size > 1 ? h('div', { class: 'ngram_speakerPlay' }, label(lib, text)) : null,
+      cast.map(row)));
+    render(speakerHolder,
+      h('div', { id: 'ngram_speakerMenu', class: 'dropdown' },
+        h('span', { id: 'ngram_speakerMenuTitle', tabindex: '0' }, 'Speaker'),
+        h('br'), summary,
+        h('div', { class: 'dropdown-content' }, groups)),
+      active);
+    update();
   }
 
   function drawScope() {
@@ -271,6 +373,35 @@ export function createExploreView(app) {
     report.textContent = reported;
   }
 
+  /** Say how texts loaded both as an edition and as tokens were counted. */
+  function countingNote({ copies = [], variants = [] } = {}) {
+    const once = copies.map(({ text, edition, passages }) => {
+      const count = passages === 1 ? '1 passage' : `${passages.toLocaleString('en-US')} passages`;
+      return ` Counted once: ${count} loaded both in ${label(app.lib, edition)} and as tokens in ` +
+        `${label(app.lib, text)}. To search the tokens, set the scope to the tokenized text.`;
+    });
+    const separately = variants.map(({ text, edition }) =>
+      ` Counted separately: ${label(app.lib, text)} and ${label(app.lib, edition)}, because their words differ.`);
+    return [...once, ...separately].join('');
+  }
+
+  function tokenLinks(item) {
+    const urns = item.tokens || [];
+    if (!urns.length) return null;
+    const name = urn => {
+      const [from, to] = (urn.split(':')[4] || urn).split('-').map(part => part.slice(part.lastIndexOf('.') + 1));
+      return to ? `${from}–${to}` : from;
+    };
+    const links = () => urns.map((urn, i) => [i ? ', ' : ' ', urnLink(app, urn, name(urn))]);
+    if (urns.length <= 8) return h('span', { class: 'ngram_tokens' }, 'Tokens:', links());
+    const details = h('details', { class: 'ngram_tokens' }, h('summary', {}, `Tokens: ${urns.length} matches`));
+    details.addEventListener('toggle', () => {
+      if (details.open && details.childElementCount === 1) details.append(h('span', {}, links()));
+      app.resize?.();
+    });
+    return details;
+  }
+
   function citationItem(item) {
     const lib = app.lib;
     let text = item.urn;
@@ -282,7 +413,7 @@ export function createExploreView(app) {
     }
     const link = urnLink(app, item.urn, text);
     if (link instanceof Element) link.classList.add('app_urn');
-    return h('li', {}, link, `  “${item.context ?? ''}”`);
+    return h('li', {}, link, `  “${item.context ?? ''}”`, tokenLinks(item));
   }
 
   function citationList(items) {
@@ -337,24 +468,25 @@ export function createExploreView(app) {
       } else {
         app.message(`Searching for tokens "${query.options.query}". Please be patient…`, 1, 'explore');
       }
-      const selectedFilters = activeFilters();
-      const nodes = filterNodes(scopedNodes(query.scope, lib), { lib, filters: selectedFilters });
+      let selected;
       const result = await runAnalysis(query.id, {
-        lib, nodes, scope: query.scope, options: query.options, filters: selectedFilters
+        lib, nodes: scopedNodes(query.scope, lib), scope: query.scope,
+        options: query.options, filters: activeFilters(), speakers: query.speakers,
+        onSelect: selection => { selected = selection; }
       });
       if (token !== sequence || lib !== app.lib) return;
       const elapsed = Math.floor((Date.now() - started) / 1000);
       const items = result?.items || [];
       if (query.id === IDS.ngrams) {
         lastNgram = query;
-        ngramReport.textContent = `${describe(query)} Time: ${elapsed} seconds. Results: ${items.length}.`;
+        ngramReport.textContent = `${describe(lib, query)} Time: ${elapsed} seconds. Results: ${items.length}.${countingNote(selected)}`;
         showNgrams(items, query);
         app.message(`Fetched ${items.length} NGrams in ${elapsed} seconds.`, 0, 'explore');
       } else {
         render(citationResults, citationList(items));
-        citationReport.textContent = query.id === IDS.string
-          ? `${describe(query)} Time: ${elapsed} seconds. Results: ${items.length}.`
-          : `${describe(query)} Time: ${elapsed}. Found: ${items.length}.`;
+        citationReport.textContent = (query.id === IDS.string
+          ? `${describe(lib, query)} Time: ${elapsed} seconds. Results: ${items.length}.`
+          : `${describe(lib, query)} Time: ${elapsed}. Found: ${items.length}.`) + countingNote(selected);
         app.message(`Found ${items.length} passages in ${elapsed} seconds.`, 0, 'explore');
       }
       app.resize?.();
@@ -369,18 +501,20 @@ export function createExploreView(app) {
       if (!query) return;
       const started = Date.now();
       const lib = app.lib;
-      const selectedFilters = activeFilters();
       const wanted = new Set(item.urns || []);
-      const candidates = filterNodes(scopedNodes(query.scope, lib), { lib, filters: selectedFilters })
-        .filter(node => wanted.has(node.urn));
-      const result = findNgram(candidates, item.label, {
-        lib, filters: selectedFilters, ignorePunctuation: query.options.ignorePunctuation
+      const { units } = analyses.select({
+        lib, nodes: scopedNodes(query.scope, lib), filters: activeFilters(), speakers: query.speakers
       });
+      const result = findNgram(units.filter(unit => wanted.has(unit.urn)), item.label, {
+        ignorePunctuation: query.options.ignorePunctuation
+      });
+      const spokenBy = query.speakers.length
+        ? `; speakers = ${speakerNames(lib, query.speakers, query.scope)}` : '';
       render(citationResults, citationList(result.items));
       const elapsed = Math.floor((Date.now() - started) / 1000);
       citationReport.textContent =
         `Fetched ${result.items.length} passages in ${elapsed} seconds: threshold = ${query.options.threshold}; ` +
-        `ignore-punctuation = ${query.options.ignorePunctuation}; queried on '${query.scope || 'Whole Corpus'}'.`;
+        `ignore-punctuation = ${query.options.ignorePunctuation}; queried on '${query.scope || 'Whole Corpus'}'${spokenBy}.`;
       app.message(`Fetched ${result.items.length} passages  in ${elapsed} seconds.`, 0, 'explore');
       app.resize?.();
     });
@@ -411,7 +545,7 @@ export function createExploreView(app) {
       const items = result.items || [];
       if (!items.length) return h('p', {}, 'No results.');
       const item = entry => h('li', {}, passageLink(entry.urn),
-        entry.context ? [' ', valueContent(entry.context)] : null);
+        entry.context ? [' ', valueContent(entry.context)] : null, tokenLinks(entry));
       return items.length <= 100 ? h('ol', {}, items.map(item)) : paged(items, item, { size: 100 });
     }
     if (result.kind === 'groups') {
@@ -491,14 +625,13 @@ export function createExploreView(app) {
           const options = {};
           for (const field of fields) options[field.name] = field.read();
           render(output, h('p', {}, 'Running analysis…'));
-          const selectedFilters = activeFilters();
-          const selectedScope = scope;
-          const nodes = filterNodes(scopedNodes(selectedScope, lib), { lib, filters: selectedFilters });
+          let selected;
           const result = await runAnalysis(analysis.id, {
-            lib, nodes, scope: selectedScope, options, filters: selectedFilters
+            lib, nodes: scopedNodes(scope, lib), scope, options, filters: activeFilters(), speakers,
+            onSelect: selection => { selected = selection; }
           });
           if (token !== customSequence || run !== panel.run || lib !== app.lib) return;
-          render(output, renderCustomResult(result));
+          render(output, renderCustomResult(result), h('p', {}, countingNote(selected)));
         } catch (error) {
           if (token !== customSequence || run !== panel.run) return;
           render(output, h('p', {}, error.message || String(error)));
@@ -587,6 +720,7 @@ export function createExploreView(app) {
     scope = null;
     history = [];
     filters = [];
+    speakers = [];
     const lib = app.lib;
     const first = lib?.nodes?.[0];
     reported = first ? first.urn : (lib ? '' : PLACEHOLDER);
@@ -602,6 +736,7 @@ export function createExploreView(app) {
     customSequence++;
     drawHistory();
     drawScope();
+    drawSpeakers();
     drawAdditional();
   }
 

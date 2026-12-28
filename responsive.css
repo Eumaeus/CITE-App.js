@@ -20,6 +20,44 @@
   cursor: pointer;
 }
 
+/* Speaker filter for dramatic texts. */
+div#ngram_speakerMenu.dropdown {
+  width: 100%;
+  min-width: 17em;
+  margin-top: 1em;
+}
+
+span#ngram_speakerMenuTitle {
+  font-weight: bold;
+}
+
+.dropdown-content label.ngram_speaker {
+  display: block;
+  padding: 3px 15px;
+  line-height: 1.4em;
+  cursor: pointer;
+}
+
+.dropdown-content label.ngram_speaker:hover {
+  background-color: #ededed;
+}
+
+.ngram_speakerPlay {
+  padding: 6px 15px 2px;
+  font-weight: bold;
+}
+
+.ngram_tokens {
+  display: block;
+  color: #888;
+}
+
+p#ngram_activeSpeakers.app_visible {
+  margin: 0.4em 0 0;
+  padding: 5px 12px;
+  background-color: #d1e7f8;
+}
+
 @media (max-width: 760px) {
   html, body {
     padding: 8px;
@@ -69,6 +107,7 @@
 
   div#o2_citedWorksMenu.dropdown,
   div#ngram_citedWorksMenu.dropdown,
+  div#ngram_speakerMenu.dropdown,
   div#ngram_previousSearchMenu.dropdown {
     min-width: 0;
     width: auto;
