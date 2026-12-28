@@ -1,6 +1,9 @@
 // Portions derived from CITE-App, © 2017–2019 Neel Smith and Christopher Blackwell.
 // SPDX-License-Identifier: GPL-3.0-only
 import { analyses } from './analysis.js';
+import {
+  foldForSearch, foldedEqual, foldedFind, foldedIncludes, foldedPositions
+} from './search-fold.js';
 import { tokenUrns, wordText } from './tokenization.js';
 
 const punctuation = /[!"#$%&*+,\-./:;?@^_`|~··‡—]/g;
@@ -47,12 +50,7 @@ function passageItem(node, context, locate) {
 }
 
 function stringPositions(text, query) {
-  const positions = [];
-  if (!query) return positions;
-  for (let at = text.indexOf(query); at >= 0; at = text.indexOf(query, at + query.length)) {
-    positions.push([at, at + query.length]);
-  }
-  return positions;
+  return foldedPositions(text, query);
 }
 
 /** Common filtering step for every text search and analysis. */
@@ -74,25 +72,27 @@ function lastChars(s, n) {
 export function kwic(text, query, context = 20) {
   text = String(text ?? '');
   query = String(query ?? '');
-  if (query === text) return query;
+  if (foldedEqual(query, text)) return text;
   if (query === '') return firstChars(text, context);
-  const index = text.indexOf(query);
-  if (index < 0) return firstChars(text, context);
+  const span = foldedFind(text, query);
+  if (!span) return firstChars(text, context);
+  const [index, end] = span;
+  const matched = text.slice(index, end);
   const before = text.slice(0, index);
-  const after = text.slice(index + query.length);
-  return `${lastChars(before, context)}**${query}**${firstChars(after, context)}`;
+  const after = text.slice(end);
+  return `${lastChars(before, context)}**${matched}**${firstChars(after, context)}`;
 }
 
 function tokenKwic(text, token, context = 30) {
   const padded = ` ${token} `;
-  if (text.includes(padded)) return kwic(text, padded, context);
+  if (foldedIncludes(text, padded)) return kwic(text, padded, context);
   let offset = 0;
   for (const part of text.split(' ')) {
-    if (part === token) {
+    if (foldedEqual(part, token)) {
       const before = text.slice(0, offset);
       const after = text.slice(offset + part.length);
-      if (text === token) return text;
-      return `${lastChars(before, context)}**${token}**${firstChars(after, context)}`;
+      if (foldedEqual(text, token)) return text;
+      return `${lastChars(before, context)}**${part}**${firstChars(after, context)}`;
     }
     offset += part.length + 1;
   }
@@ -109,7 +109,7 @@ export function searchString(nodes, query, { lib = null, filters = [], context =
   const items = [];
   for (const node of filterNodes(nodes, { lib, filters })) {
     const text = String(node.content ?? '');
-    if (text.includes(query)) {
+    if (foldedIncludes(text, query)) {
       items.push(passageItem(node, kwic(text, query, context), () => stringPositions(text, query)));
     }
   }
@@ -121,11 +121,12 @@ export function searchString(nodes, query, { lib = null, filters = [], context =
  * Follows the alternating start/end trimming used by ohco2.
  */
 export function tokensWithin(text, tokens, distance = 20) {
-  const words = splitSpaces(text);
-  const wanted = new Set(tokens);
+  const words = splitSpaces(text).map(foldForSearch);
+  const foldedTokens = tokens.map(foldForSearch);
+  const wanted = new Set(foldedTokens);
   const containsAll = (a, b) => {
     const span = words.slice(a, b).join(' ');
-    return tokens.every(t => span.includes(t));
+    return foldedTokens.every(t => span.includes(t));
   };
 
   let start = 0;
@@ -161,12 +162,13 @@ export function searchTokens(nodes, query, { lib = null, filters = [], proximity
     const source = omitPunctuation ? wordText(node) : original;
     const text = omitPunctuation ? stripPunctuation(source) : source;
     if (omitPunctuation && !text.length) continue;
-    const words = new Set(splitSpaces(text));
-    if (!tokens.every(t => words.has(t))) continue;
+    const words = new Set(splitSpaces(text).map(foldForSearch));
+    if (!tokens.every(t => words.has(foldForSearch(t)))) continue;
     if (tokens.length > 1 && !tokensWithin(text, tokens, proximity)) continue;
     items.push(passageItem(node, tokenKwic(text, tokens[0], 30), () =>
       locateWords(source, { ignorePunctuation: omitPunctuation })
-        .filter(({ word }) => tokens.includes(word)).map(({ start, end }) => [start, end])));
+        .filter(({ word }) => tokens.some(token => foldedEqual(word, token)))
+        .map(({ start, end }) => [start, end])));
   }
   return { kind: 'passages', items };
 }
@@ -192,13 +194,14 @@ export function ngramHistogram(nodes, {
   const counts = new Map();
   for (const node of filterNodes(nodes, { lib, filters })) {
     const text = String(node.content ?? '');
-    if (filterString && !text.includes(filterString)) continue;
+    if (filterString && !foldedIncludes(text, filterString)) continue;
     for (const gram of nodeNgrams(ignorePunctuation ? wordText(node) : text, n, { ignorePunctuation })) {
-      if (filterString && !gram.includes(filterString)) continue;
-      let entry = counts.get(gram);
+      if (filterString && !foldedIncludes(gram, filterString)) continue;
+      const key = foldForSearch(gram);
+      let entry = counts.get(key);
       if (!entry) {
         entry = { label: gram, count: 0, urns: [] };
-        counts.set(gram, entry);
+        counts.set(key, entry);
       }
       entry.count++;
       if (entry.urns[entry.urns.length - 1] !== node.urn) entry.urns.push(node.urn);
@@ -217,12 +220,13 @@ export function findNgram(nodes, gram, { lib = null, filters = [], ignorePunctua
   for (const node of filterNodes(nodes, { lib, filters })) {
     const text = String(node.content ?? '');
     const readable = ignorePunctuation ? wordText(node) : text;
-    if (nodeNgrams(readable, n, { ignorePunctuation }).includes(gram)) {
-      const source = text.includes(gram) || !ignorePunctuation ? text : stripPunctuation(readable);
+    if (nodeNgrams(readable, n, { ignorePunctuation }).some(found => foldedEqual(found, gram))) {
+      const source = foldedIncludes(text, gram) || !ignorePunctuation ? text : stripPunctuation(readable);
       items.push(passageItem(node, kwic(source, gram, 30), () => {
         const found = locateWords(readable, { ignorePunctuation });
         return found.slice(0, found.length - n + 1).flatMap(({ start }, i) =>
-          found.slice(i, i + n).map(({ word }) => word).join(' ') === gram ? [[start, found[i + n - 1].end]] : []);
+          foldedEqual(found.slice(i, i + n).map(({ word }) => word).join(' '), gram)
+            ? [[start, found[i + n - 1].end]] : []);
       }));
     }
   }

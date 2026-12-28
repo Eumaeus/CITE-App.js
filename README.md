@@ -21,7 +21,7 @@ Serve the application over HTTP, because browsers restrict JavaScript modules an
 ## Features
 
 - **Browse Texts:** retrieve passages, ranges, and subreferences by CTS URN; compare versions; navigate and revisit passages; follow links to documentary images and commentaries.
-- **Explore Texts:** search for strings, search for tokens within a given proximity, and generate n-gram reports with links to matching passages.
+- **Explore Texts:** search for strings, search for tokens within a given proximity, and generate n-gram reports with links to matching passages. Search treats Greek tonos accents, oxia accents, and a base letter with combining acute as the same acute, and treats `'` and `’` as the same apostrophe. Displayed passages keep the spelling stored in the library.
   - **Speakers:** in dramatic texts, choose one or more speakers to limit every search and n-gram report to their lines. Speaker labels and stage directions are not searched.
   - **Tokenized editions:** searches and n-grams work on the line or section that contains the tokens. Each result links to the line and to the matching tokens.
 - **Collections:** browse and query CITE objects, including documentary edition records, Markdown, and geographic data.
